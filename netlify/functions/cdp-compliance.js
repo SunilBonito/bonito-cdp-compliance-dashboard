@@ -27,6 +27,11 @@ const GROSS_TASK_CODE = "token_advance";
 const NET_TASK_CODE  = "design_fees";
 const CDD_FORM_CODE  = "DESIGN_DISCOVERY";
 const CDP_COMPLIANCE_FORM_CODE = "CDP_COMPLIANCE";
+// Gross Budget = DESIGN_DISCOVERY (CDD) form, point 7:
+// "Please specify the interior design budget quoted by the customer (in INR Lakhs)".
+// The form has had several versions, so point 7 appears under several item ids over
+// time; we read whichever one the project's response actually carries.
+const GROSS_BUDGET_ITEMS = ["31739", "31600", "31470", "30822", "30808"];
 const DEFAULT_MIN_CHARS = 100;
 const MAX_PROJECTS = 500;
 const TURNKEY = 1; // Project.project_types[:turnkey]
@@ -103,6 +108,20 @@ const hasRecordingLink = (content) => {
     /microsoft\s*teams/i.test(c)
   );
 };
+// A transcript may be pasted inline or attached: a .vtt/.srt file, a transcript
+// doc link, or the word "transcript" written in the note.
+const hasTranscript = (content) => {
+  const c = content || "";
+  return (
+    /\btranscript\b/i.test(c) ||
+    /\.(vtt|srt)(["'?#\s]|$)/i.test(c)
+  );
+};
+// Recording EVIDENCE = recording link OR transcript (either one counts).
+// Note: a plain screenshot is NOT accepted - it cannot be reliably told apart
+// from any random image, so only the transcript or the actual recording link count.
+const hasRecordingEvidence = (content) =>
+  hasRecordingLink(content) || hasTranscript(content);
 // Meeting-name matching (broad: catches "CDP meeting of Mrs X", plain CDP/DCM/RGM).
 const namesCdp = (c) => /celebrity design presentation|\(cdp\)|\bcdp\b/i.test(c || "");
 const namesDcm = (c) => /design consultation meeting|\(dcm\)|\bdcm\b|\brgm\b/i.test(c || "");
@@ -110,17 +129,18 @@ const namesDcm = (c) => /design consultation meeting|\(dcm\)|\bdcm\b|\brgm\b/i.t
 // like "CDP MOM". So classify by subject AND title together.
 const tagIsCdp = (subject, title) => /cdp/i.test(`${subject || ""} ${title || ""}`);
 const tagIsDcm = (subject, title) => /dcm|rgm/i.test(`${subject || ""} ${title || ""}`);
-// STRICT recording: a link must exist AND name the meeting; the subject/title is
-// only a last-resort tiebreak when the link names neither meeting.
+// Recording compliance: evidence (recording link OR transcript OR screenshot) must
+// exist AND name the meeting; the subject/title is only a last-resort tiebreak when
+// the evidence names neither meeting.
 const hasCdpRecording = (content, subject, title) => {
   const c = content || "";
-  if (!hasRecordingLink(c)) return false;
+  if (!hasRecordingEvidence(c)) return false;
   const namedEither = namesCdp(c) || namesDcm(c);
   return namesCdp(c) || (!namedEither && tagIsCdp(subject, title));
 };
 const hasDcmRecording = (content, subject, title) => {
   const c = content || "";
-  if (!hasRecordingLink(c)) return false;
+  if (!hasRecordingEvidence(c)) return false;
   const namedEither = namesCdp(c) || namesDcm(c);
   return namesDcm(c) || (!namedEither && tagIsDcm(subject, title));
 };
@@ -243,7 +263,7 @@ exports.handler = async (event) => {
     const ids = projectIds;
 
     const [
-      projMeta, notes, cddForms, cdpForms, pdfFlags, statuses, props, cdpDates, aiInsights, demStatus, draftQuotes,
+      projMeta, notes, cddForms, cdpForms, pdfFlags, statuses, props, cdpDates, aiInsights, demStatus, sentQuotes,
     ] = await Promise.all([
       projectMeta(db, ids),
       notesByProject(db, ids),
@@ -255,7 +275,7 @@ exports.handler = async (event) => {
       cdpCloseDates(db, ids),
       aiInsightsByProject(db, ids),
       demByProject(db, ids),
-      lowestDraftQuote(db, ids),
+      lowestSentQuote(db, ids),
     ]);
 
     // 3) assemble rows ----------------------------------------------------
@@ -293,21 +313,38 @@ exports.handler = async (event) => {
       const dmScores = {};
       if (cdpData) for (const [k, itemId] of Object.entries(DM_SCORE_ITEMS)) dmScores[k] = String(cdpData[itemId] ?? "");
 
-      // CDP Budget: prefer the lowest DRAFT quote's grand_total (in rupees ->
-      // lakhs). If no draft quote, fall back to the DM form field (unit-fixed).
+      // CDP Budget: the lowest SHARED/SENT quote's net grand_total (rupees -> lakhs).
+      // These are quotes actually shared with the customer (sent_date NOT null).
+      // Fall back to the DM form field only if no sent quote exists.
       let cdpBudget = null;
-      const draftRs = draftQuotes[id];
-      if (draftRs && draftRs > 0) {
-        cdpBudget = `${lakhs2(draftRs)}L`;
+      const sentRs = sentQuotes[id];
+      if (sentRs && sentRs > 0) {
+        cdpBudget = `${lakhs2(sentRs)}L`;
       } else if (cdpData) {
         const raw = parseFloat(String(cdpData[CDP_BUDGET_ITEM] ?? "").trim());
         if (raw > 0) {
-          // Unit guard: the form is meant to be in lakhs. A value >= 1000 means
-          // someone typed raw rupees (e.g. 1200000 = 12L), so divide by a lakh.
           const lakhVal = raw >= 1000 ? raw / 100000 : raw;
           cdpBudget = `${round2(lakhVal)}L`;
         }
       }
+
+      // Gross Budget: the interior design budget quoted by the customer, from the
+      // CDD (DESIGN_DISCOVERY) form point 7 (in INR Lakhs). The form has several
+      // versions, so we read whichever point-7 item id the response carries.
+      // Falls back to the property budget range only if the form value is missing.
+      let grossBudget = null;
+      if (cddData) {
+        for (const itemId of GROSS_BUDGET_ITEMS) {
+          const graw = parseFloat(String(cddData[itemId] ?? "").trim());
+          if (graw > 0) {
+            // form is in lakhs; guard against someone typing raw rupees.
+            const gLakh = graw >= 1000 ? graw / 100000 : graw;
+            grossBudget = `${round2(gLakh)}L`;
+            break;
+          }
+        }
+      }
+      if (!grossBudget) grossBudget = props[id] || "";  // fallback to property range
 
       // DEM milestones (separate phase, scored apart from CDP NET) - now 5 checks
       const dem = demStatus[id] || {};
@@ -328,7 +365,7 @@ exports.handler = async (event) => {
         ms_design_manager: meta.ms_design_manager || "",
         cdp_date: cdpDates[id] || "",
         project_status: statuses[id] || "Unknown",
-        gross_budget: props[id] || "",
+        gross_budget: grossBudget || "",
         cdp_budget: cdpBudget || "",
         cdd_rid: cddEntry ? cddEntry.rid : null,
         dmr_rid: cdpEntry ? cdpEntry.rid : null,
@@ -553,14 +590,15 @@ async function propertyBudgets(db, ids) {
   return out;
 }
 
-// Lowest DRAFT quote grand_total per project. A draft = never sent (sent_date NULL).
-async function lowestDraftQuote(db, ids) {
+// Lowest SHARED/SENT quote grand_total per project (the net CDP budget).
+// A shared quote = actually sent to the customer (sent_date NOT null).
+async function lowestSentQuote(db, ids) {
   const r = await db.query(
     `SELECT quotable_id AS pid, MIN(grand_total) AS lowest
      FROM quotes
      WHERE quotable_type = 'Project'
        AND quotable_id = ANY($1::bigint[])
-       AND sent_date IS NULL
+       AND sent_date IS NOT NULL
        AND grand_total > 0
      GROUP BY quotable_id`,
     [ids]
