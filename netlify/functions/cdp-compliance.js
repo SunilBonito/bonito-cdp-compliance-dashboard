@@ -464,10 +464,25 @@ async function projectMeta(db, ids) {
        ORDER BY pu.primary DESC, pu.id DESC
        LIMIT 1
      )`;
+  // The real CDP DM is the person ASSIGNED to the "Design Manager Review for CDP"
+  // task (code prebook_design_review1) - this is who actually reviewed the CDP.
+  // The design_manager / net_design_manager ROLES are often empty, so this task's
+  // assignee is the reliable source for who the DM is.
+  const dmReviewAssignee = `
+     LEFT JOIN LATERAL (
+       SELECT ${uname} AS nm
+       FROM tasklists tl2
+       JOIN tasks t2 ON t2.tasklist_id = tl2.id AND t2.code = 'prebook_design_review1'
+       JOIN users u ON u.id = t2.assigned_to_id
+       WHERE tl2.listable_type = 'Project' AND tl2.listable_id = p.id
+       ORDER BY t2.id DESC
+       LIMIT 1
+     )`;
   const r = await db.query(
     `SELECT p.id, p.project_no, acc.name AS cx_name, g.name AS branch,
             dsg.nm AS designer, ndsg.nm AS net_designer,
-            dm.nm AS design_manager, ndm.nm AS net_design_manager
+            dm.nm AS design_manager, ndm.nm AS net_design_manager,
+            dmrev.nm AS dm_reviewer
      FROM projects p
      LEFT JOIN accounts acc ON acc.id = p.account_id
      LEFT JOIN groups g ON g.id = p.group_id
@@ -475,18 +490,21 @@ async function projectMeta(db, ids) {
      ${roleLookup("net_designer")} ndsg ON true
      ${roleLookup("design_manager")} dm ON true
      ${roleLookup("net_design_manager")} ndm ON true
+     ${dmReviewAssignee} dmrev ON true
      WHERE p.id = ANY($1::bigint[])`,
     [ids]
   );
   const out = {};
   for (const x of r.rows) {
+    // CDP-view DM = who did the CDP DM Review (task assignee). Fall back to the
+    // net_design_manager role, then the design_manager role, then Unassigned.
+    const cdpDM = x.dm_reviewer || x.net_design_manager || x.design_manager || "Unassigned";
     out[x.id] = {
       project_no: x.project_no,
       cx_name: x.cx_name,
       branch: x.branch,
       designer: x.net_designer || x.designer || "",          // CDP-view designer
-      // CDP-view DM: Net DM only. "Unassigned" when none (real signal, no fallback).
-      design_manager: x.net_design_manager || "Unassigned",
+      design_manager: cdpDM,                                  // CDP-view DM (review assignee)
       ms_designer: x.designer || "",                          // Milestone-view designer
       ms_design_manager: x.design_manager || "",              // Milestone-view DM
     };
