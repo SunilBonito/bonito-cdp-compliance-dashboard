@@ -856,6 +856,39 @@
     var ALL_DM_NAMES = (function(){ var s={}; Object.keys(OFFICIAL_DMS).forEach(function(ec){ OFFICIAL_DMS[ec].forEach(function(d){ s[normName(d)]=1; }); }); return s; })();
     function isAnyDM(name){ return !!ALL_DM_NAMES[normName(name)]; }
 
+    // Build a designer -> primary DM map, per EC. The primary DM is the OFFICIAL DM
+    // (for that EC) the designer worked with most across the loaded data. This lets us
+    // replace a stand-in (DOH/DCH, a helper from another EC, or a blank) on a project
+    // with the designer's real DM for that location.
+    function buildDesignerPrimaryDM(rows){
+      // key "ec||designer" -> { dmName -> count }
+      var tally={};
+      rows.forEach(function(r){
+        var ec=r.branch, dsg=r.designer||r.ms_designer, dm=r.dm;
+        if(EC_ORDER.indexOf(ec)<0) return;
+        if(!dsg || /^unassigned$/i.test(dsg.trim())) return;
+        if(!isOfficialDM(dm, ec)) return;           // only count rows where the DM is a real DM of this EC
+        var key=normName(ec)+'||'+normName(dsg);
+        (tally[key]=tally[key]||{});
+        tally[key][dm]=(tally[key][dm]||0)+1;
+      });
+      var map={};  // key -> best dm name
+      Object.keys(tally).forEach(function(key){
+        var counts=tally[key], best=null, bestN=-1;
+        Object.keys(counts).forEach(function(dm){ if(counts[dm]>bestN){ best=dm; bestN=counts[dm]; } });
+        if(best) map[key]=best;
+      });
+      return map;
+    }
+    // Resolve the real DM for a project row. If the row's DM is already an official DM
+    // of that EC, keep it. Otherwise fall back to the designer's primary DM for that EC.
+    function resolveDM(r, primaryMap){
+      if(isOfficialDM(r.dm, r.branch)) return r.dm;
+      var dsg=r.designer||r.ms_designer;
+      if(dsg){ var key=normName(r.branch)+'||'+normName(dsg); if(primaryMap[key]) return primaryMap[key]; }
+      return null;  // no real DM resolvable
+    }
+
     function monthLabel(){
       // use the loaded date range end, else today
       var d = new Date();
@@ -913,12 +946,13 @@
       // projects in the loaded data). Their compliance is scored on their home-city
       // projects only, and they are ranked within that city alone. So a person who
       // works across cities appears exactly once, never as top in one and low in another.
-      var nameOf = function(r){ return which==='dm' ? r.dm : (r.designer||r.ms_designer); };
-
       var isDM = (which==='dm');
+      var primaryMap = isDM ? buildDesignerPrimaryDM(rows) : null;
+      // For a DM row, resolve the real DM: keep it if official, else use the designer's
+      // primary DM (so a DOH/DCH stand-in becomes the designer's actual DM).
+      var nameOf = function(r){ return isDM ? resolveDM(r, primaryMap) : (r.designer||r.ms_designer); };
+
       // 1) group each person's rows by branch.
-      // For DMs, only count a row toward an EC where the person is an OFFICIAL DM, so
-      // DOHs / designers / stray task-assignees never enter the DM rankings.
       var people={}; // name -> {branch -> [net_pct,...]}
       rows.forEach(function(r){
         var k=nameOf(r); if(!isRealName(k)) return;
