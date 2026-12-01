@@ -374,7 +374,7 @@
       .catch(function(){});
   }
   // Short branch: HSR / HRBR / Thane / Andheri (MUM-GOR = Andheri).
-  function shortBranch(b){ var s=(b||'').toString(); if(/hsr/i.test(s))return'HSR'; if(/hrbr/i.test(s))return'HRBR'; if(/thane/i.test(s))return'Thane'; if(/andheri/i.test(s)||/gor/i.test(s))return'Andheri'; return s; }
+  function shortBranch(b){ var s=(b||'').toString(); if(/hsr/i.test(s))return'HSR'; if(/hrbr/i.test(s))return'HRBR'; if(/thane/i.test(s))return'Thane'; if(/andheri/i.test(s)||/gor/i.test(s))return'Andheri'; if(/hyd/i.test(s)||/gbwl/i.test(s))return'Hyderabad'; return s; }
   function dateOnly(dt){ return (dt||'-').toString().split(' ')[0] || '-'; }
 
   var ALL = [];
