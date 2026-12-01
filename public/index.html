@@ -834,6 +834,28 @@
     var PARAM_LABELS = { cdd_form:'CDD Form', rgm_notes:'RGM', rgm_rec:'RGM Recording',
                          cdp_rec:'CDP Recording', cdp_notes:'CDP Notes', dm_review:'DM Review' };
 
+    // Official Design Managers per EC (authoritative list from Bonito HR).
+    // Includes both DM types (design_manager and net_design_manager). Only these
+    // people count as DMs in the rankings - DOHs, EC Heads, ex-employees and
+    // designers are excluded. Everyone NOT in this list is treated as a designer.
+    // UPDATE this list when the EC DM assignments change.
+    var OFFICIAL_DMS = {
+      'HSR':       ['Kowshik','Swappna Math','Sejal Kokanay','Aparna'],
+      'HRBR':      ['Surabhi Ravichandran','Yaswanth Sowdisetty','Yogesh Patidar','Shilpee Padhi'],
+      'Hyderabad': ['Sonal Kumari'],
+      'Andheri':   ['Safalta Karkera','Shantanu Parakh','Kashmira Nerurkar','Rushika More','Shraddha Badgujar','Shahid Chougley'],
+      'Thane':     ['Sneha Kadam','Anil Kuwar','Rachna Abhyankar','Mayuri Patil','Pooja Nakul Sharma']
+    };
+    function normName(s){ return (s||'').toString().trim().toLowerCase().replace(/\s+/g,' '); }
+    function isOfficialDM(name, ec){
+      var list=OFFICIAL_DMS[ec]; if(!list) return false;
+      var n=normName(name);
+      return list.some(function(d){ return normName(d)===n; });
+    }
+    // true if the name is a DM in ANY EC (used to keep DMs out of the designer tables)
+    var ALL_DM_NAMES = (function(){ var s={}; Object.keys(OFFICIAL_DMS).forEach(function(ec){ OFFICIAL_DMS[ec].forEach(function(d){ s[normName(d)]=1; }); }); return s; })();
+    function isAnyDM(name){ return !!ALL_DM_NAMES[normName(name)]; }
+
     function monthLabel(){
       // use the loaded date range end, else today
       var d = new Date();
@@ -893,11 +915,16 @@
       // works across cities appears exactly once, never as top in one and low in another.
       var nameOf = function(r){ return which==='dm' ? r.dm : (r.designer||r.ms_designer); };
 
-      // 1) group each person's rows by branch
+      var isDM = (which==='dm');
+      // 1) group each person's rows by branch.
+      // For DMs, only count a row toward an EC where the person is an OFFICIAL DM, so
+      // DOHs / designers / stray task-assignees never enter the DM rankings.
       var people={}; // name -> {branch -> [net_pct,...]}
       rows.forEach(function(r){
         var k=nameOf(r); if(!isRealName(k)) return;
         if(EC_ORDER.indexOf(r.branch)<0) return;         // ignore non-standard branches
+        if(isDM && !isOfficialDM(k, r.branch)) return;    // DM must be official for that EC
+        if(!isDM && isAnyDM(k)) return;                   // keep DMs out of the designer tables
         (people[k]=people[k]||{});
         (people[k][r.branch]=people[k][r.branch]||[]).push(r.net_pct);
       });
